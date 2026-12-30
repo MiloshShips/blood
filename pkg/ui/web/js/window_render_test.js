@@ -4452,8 +4452,8 @@ await withGpuTextureUsage(async () => {
 
   // 29b. start() wheel (zoom/zero/non-finite/consumption/captureScroll), PageUp/PageDown scoping,
   //      Tab EV.key(0,0) single-dispatch, Escape in #access input without double-fire, and DPR cap.
-  const runHost = async ({ startOpts, dataCaptureScroll, setupFake, setupSurface } = {}, fn) => {
-    const { doc: hDoc, root: hRoot, makeEl: hEl } = makeMockDom()
+  const runHost = async ({ startOpts, dataCaptureScroll, setupFake, setupSurface, getContext } = {}, fn) => {
+    const { doc: hDoc, root: hRoot, makeEl: hEl } = makeMockDom({ getContext })
     const body = hEl('body')
     const html = hEl('html')
     hDoc.body = body
@@ -4565,6 +4565,31 @@ await withGpuTextureUsage(async () => {
     }
   }
 
+  // One wheel event needs both input steps, but only its final frame should be painted.
+  {
+    const { ctx } = makeFakeCtx()
+    let paints = 0
+    const getContext = canvas => ({
+      ...ctx,
+      clearRect() { if (canvas.id === 'back') paints++ },
+    })
+    await runHost({ getContext }, async ({ surface, fake, setScrollMax }) => {
+      setScrollMax(100)
+      paints = 0
+      fake.calls.steps.length = 0
+      const wheel = { clientX: 60, clientY: 45, deltaX: 0, deltaY: 10, preventDefault() {} }
+      emitEvent(surface, 'wheel', wheel)
+      assert.deepEqual(fake.calls.steps.map(s => s.kind), [EV.move, EV.scroll])
+      assert.equal(paints, 1)
+
+      // A quit on the move must stop the pair before a scroll or another paint.
+      fake.headerState.flags = FLAG_QUIT
+      fake.calls.steps.length = 0
+      emitEvent(surface, 'wheel', wheel)
+      assert.deepEqual(fake.calls.steps.map(s => s.kind), [EV.move])
+      assert.equal(paints, 1)
+    })
+  }
   await runHost({}, async ({ hDoc, body, html, surface, hAccess, hOv, extBtn, extLink, extArea, extInp, extDiv, fake, winObj, triggerResize, setScrollMax }) => {
     const [innerBtnA, innerBtnB, innerInp] = hAccess.children
 

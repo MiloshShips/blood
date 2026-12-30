@@ -1058,17 +1058,26 @@ export async function start(opts = {}) {
     fail(err)
   }
 
-  function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now()) {
+  function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now(), scrollPoint = null) {
     const syncFocusKeyMode = syncKeyModeOnFocus
     syncKeyModeOnFocus = false
     if (tornDown || ui.dead) return null
     const mySeq = ++sendSeq
     let frame
+    let beforeScroll = null
+    const previous = lastFrame
     lastFrame = null
     lastInterleaved = false
     try {
       let preQuit = false
-      if (type === ev.down) {
+      if (type === ev.scroll) {
+        // Route the pointer and the scroll at the same timestamp. The move
+        // establishes the scroll target, but only the final frame needs paint.
+        frame = scrollPoint ? ui.step(now, ev.move, 0, scrollPoint[0], scrollPoint[1]) : previous
+        preQuit = !!frame?.quit
+        // Plane views borrow Wasm memory and the next step may overwrite them.
+        if (!preQuit && !captureScroll && frame) beforeScroll = frameDigest(frame)
+      } else if (type === ev.down) {
         bloodPointerMode = true
         blurredSinceInput = false
       } else if (type === ev.key) {
@@ -1100,7 +1109,15 @@ export async function start(opts = {}) {
       return null
     }
     if (tornDown || ui.dead) return null
-    if (sendSeq !== mySeq) return lastFrame
+    if (sendSeq !== mySeq) frame = lastFrame
+    else scheduleFrame(frame)
+    if (type === ev.scroll) {
+      return !!frame && (captureScroll || (beforeScroll !== null && frameDigest(frame) !== beforeScroll))
+    }
+    return frame
+  }
+
+  function scheduleFrame(frame) {
     const state = frame.wakeup.kind === 'now' ? 'moving' : frame.wakeup.kind === 'at' ? 'waiting' : 'at rest'
     setText('counter', `${++serial} · ${state}`)
     setText('stats', `${frame.count} shapes · ${frame.runs.length} labels · ${frame.controls.length} HTML controls`)
@@ -1111,7 +1128,6 @@ export async function start(opts = {}) {
       const waitMs = clampTimeoutMs(frame.wakeup.deadline - performance.now())
       timer = setTimeout(() => { timer = 0; send() }, waitMs)
     }
-    return frame
   }
 
   function repaintIfInterleaved() {
@@ -1123,16 +1139,9 @@ export async function start(opts = {}) {
     }
   }
 
-  // Reuses the same timestamp for the preceding `EV.move` and `EV.scroll` so `route_event_tick`
-  // never injects a `Tick` between them; an unconsumed scroll leaves `FrameBuffers` untouched.
   function dispatchScroll(movePt, sx, sy) {
     const now = movePt ? performance.now() : lastStepNow
-    if (movePt && !send(ev.move, 0, movePt[0], movePt[1], now)) return false
-    if (tornDown || ui.dead) return false
-    const before = !captureScroll && lastFrame ? frameDigest(lastFrame) : null
-    const after = send(ev.scroll, 0, sx, sy, now)
-    if (!after) return false
-    return captureScroll || (before !== null && frameDigest(after) !== before)
+    return send(ev.scroll, 0, sx, sy, now, movePt)
   }
 
   function resize() {
